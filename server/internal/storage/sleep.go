@@ -41,6 +41,32 @@ func (db *DB) InsertSleepStages(ctx context.Context, rows []models.SleepStageRow
 		return 0, nil
 	}
 
+	// A single INSERT is limited by the extended protocol's 65535 parameters,
+	// and this function takes 7 per row. Ingest sends small payloads, but a
+	// re-derive of years of history hands over every night at once, so insert
+	// in chunks instead of failing on a large range.
+	const chunkSize = 2000 // 7 * 2000 = 14000 parameters, well below the limit
+
+	var total int64
+	for start := 0; start < len(rows); start += chunkSize {
+		end := start + chunkSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		n, err := db.insertSleepStagesChunk(ctx, rows[start:end])
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+func (db *DB) insertSleepStagesChunk(ctx context.Context, rows []models.SleepStageRow) (int64, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+
 	query := `INSERT INTO sleep_stages (start_time, end_time, user_id, stage, duration_hr, source, source_bundle) VALUES `
 	args := make([]any, 0, len(rows)*7)
 	valueStrings := make([]string, 0, len(rows))
